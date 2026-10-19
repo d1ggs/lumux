@@ -114,6 +114,7 @@ class FakeBridge:
 class FakeReadingController:
     def __init__(self):
         self.activate_calls = []
+        self.deactivate_calls = []
         self._active = False
 
     def set_target_lights(self, light_ids):
@@ -127,7 +128,8 @@ class FakeReadingController:
     def is_active(self):
         return self._active
 
-    def deactivate(self, turn_off=True):
+    def deactivate(self, turn_off=True, timeout=None):
+        self.deactivate_calls.append((turn_off, timeout))
         self._active = False
 
 
@@ -483,3 +485,67 @@ def test_turn_off_non_urgent_leaves_auto_activate_and_deactivate_untouched(
     kinds = [event[0] for event in bridge.events]
     assert "pause_sending" not in kinds
     assert "blackout" not in kinds
+
+
+def test_enter_standby_from_video_goes_dark_without_reading_fallback(monkeypatch):
+    """Standby is an external pause (e.g. a Steam Remote Play session on
+    another screen): the room must end up dark. With auto_activate on, a
+    plain stop would fall back to reading mode and turn the lights back on,
+    so standby reuses the suspend path instead - black frames first, then
+    explicit off commands, no reading detour - and reports VIDEO as the
+    mode to restore afterwards."""
+    manager, sync_controller, entertainment_stream, fake_reading, scheduled, bridge = (
+        _make_manager(monkeypatch, auto_activate=True)
+    )
+    monkeypatch.setattr("lumux.mode_manager.time.sleep", lambda s: None)
+    manager.current_mode = Mode.VIDEO
+    sync_controller.start()
+
+    assert manager.enter_standby() == Mode.VIDEO
+
+    assert manager.current_mode == Mode.OFF
+    assert not sync_controller.is_running()
+    assert not entertainment_stream.is_connected()
+    kinds = [event[0] for event in bridge.events]
+    assert kinds[0] == "blackout"
+    # Both zone lights get explicit off commands (the suspend path sends
+    # the off loop twice), and nothing but "off" is ever sent.
+    assert {light_id for light_id, _ in bridge.client.calls} == {"light-1", "light-2"}
+    assert all(payload == {"on": {"on": False}} for _, payload in bridge.client.calls)
+    # No reading-mode fallback: neither activated nor armed for later.
+    assert fake_reading.activate_calls == []
+    assert "func" not in scheduled
+    assert manager._suppress_auto_activate is False
+
+
+def test_enter_standby_when_off_leaves_lights_alone(monkeypatch):
+    """Like suspend: with no active mode, any light that is on was set by
+    the user through other means and is not ours to turn off."""
+    manager, sync_controller, entertainment_stream, fake_reading, scheduled, bridge = (
+        _make_manager(monkeypatch)
+    )
+    manager.current_mode = Mode.OFF
+
+    assert manager.enter_standby() == Mode.OFF
+
+    assert bridge.events == []
+    assert bridge.client.calls == []
+    assert manager.current_mode == Mode.OFF
+
+
+def test_enter_standby_from_reading_turns_lights_off(monkeypatch):
+    """Reading mode is ours too: standby switches it off and reports
+    READING as the mode to restore."""
+    manager, sync_controller, entertainment_stream, fake_reading, scheduled, bridge = (
+        _make_manager(monkeypatch)
+    )
+    monkeypatch.setattr("lumux.mode_manager.time.sleep", lambda s: None)
+    entertainment_stream.disconnect(bridge)  # reading mode runs over REST only
+    fake_reading._active = True
+    manager.current_mode = Mode.READING
+
+    assert manager.enter_standby() == Mode.READING
+
+    assert manager.current_mode == Mode.OFF
+    assert fake_reading.deactivate_calls == [(True, 2)]
+    assert not fake_reading.is_active()

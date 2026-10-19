@@ -505,6 +505,23 @@ class ModeManager:
         timed_print("ModeManager: Now OFF")
         return True
 
+    def enter_standby(self) -> Mode:
+        """Turn lighting off for an external pause; return the mode to restore.
+
+        Standby is driven from outside (e.g. a Steam Remote Play session on
+        another screen) and the room should end up dark. A plain turn_off()
+        would fall back to reading mode when auto_activate is on - lights
+        back on - so this reuses the suspend path: black frames first (the
+        bridge holds a lamp at its last streamed color), explicit off
+        commands, no reading detour. As on suspend, an OFF mode leaves the
+        lights alone: whatever is on wasn't set by us.
+        """
+        mode_before = self.current_mode
+        if mode_before == Mode.OFF:
+            return Mode.OFF
+        self.turn_off(turn_off_lights=True, urgent=True)
+        return mode_before
+
     def is_video_active(self) -> bool:
         """Check if video mode is currently active."""
         return self.current_mode == Mode.VIDEO and self.sync_controller.is_running()

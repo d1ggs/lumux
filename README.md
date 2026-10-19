@@ -127,6 +127,21 @@ lumux
 3. Hue lights will follow the captured colors
 4. Click **Stop Sync** to stop
 
+### Scripting
+
+The running app exposes actions over D-Bus:
+
+```bash
+# Start/stop sync (a toggle)
+gapplication action io.github.enginkirmaci.lumux toggle-sync
+
+# Standby: lights off while something else has the room (e.g. a game
+# streamed to another screen), previous mode restored afterwards.
+# Idempotent; with no active mode it leaves the lights alone.
+gapplication action io.github.enginkirmaci.lumux standby true
+gapplication action io.github.enginkirmaci.lumux standby false
+```
+
 ## Configuration
 
 - Settings are saved to `~/.config/lumux/settings.json`

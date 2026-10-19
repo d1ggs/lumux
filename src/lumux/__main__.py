@@ -44,6 +44,12 @@ class LumuxApp(Adw.Application):
         self._sleep_monitor = None
         self._resume_video_after_wake = False
         self._wake_resume_attempts = 0
+        # What resumes when a resume retry loop runs ("Wake" or "Standby"),
+        # only used for log lines.
+        self._resume_reason = "Wake"
+
+        # Standby (lights dark during an external pause): mode to restore
+        self._standby_resume_mode = Mode.OFF
 
     # Post-resume WiFi re-association + DHCP can take minutes (ath12k is
     # especially slow), so after a short fast-poll burst keep retrying at a
@@ -69,6 +75,16 @@ class LumuxApp(Adw.Application):
         toggle_sync_action = Gio.SimpleAction.new("toggle-sync", None)
         toggle_sync_action.connect("activate", self._on_toggle_sync)
         self.add_action(toggle_sync_action)
+
+        # Standby action: lights dark while something else has the room
+        # (e.g. a Steam Remote Play session), previous mode restored after.
+        # Stateful so scripts can set it idempotently and read it back:
+        #   gapplication action io.github.enginkirmaci.lumux standby true
+        standby_action = Gio.SimpleAction.new_stateful(
+            "standby", GLib.VariantType.new("b"), GLib.Variant.new_boolean(False)
+        )
+        standby_action.connect("change-state", self._on_standby_change_state)
+        self.add_action(standby_action)
 
         # Quit action
         quit_action = Gio.SimpleAction.new("quit", None)
@@ -121,6 +137,49 @@ class LumuxApp(Adw.Application):
         if not self._resume_video_after_wake:
             return
         self._resume_video_after_wake = False
+        self._start_video_resume("Wake")
+
+    def _on_standby_change_state(self, action, value):
+        """Enter or leave standby on request; repeated requests are no-ops."""
+        if value.get_boolean() == action.get_state().get_boolean():
+            return
+        action.set_state(value)
+        if value.get_boolean():
+            self._enter_standby()
+        else:
+            self._exit_standby()
+
+    def _enter_standby(self):
+        """Turn the lights off and remember what to restore afterwards."""
+        if not getattr(self, "app_context", None):
+            return
+        self._standby_resume_mode = self.app_context.mode_manager.enter_standby()
+        timed_print(
+            "Standby: lights off "
+            f"(restore {self._standby_resume_mode.name} when standby ends)"
+        )
+
+    def _exit_standby(self):
+        """Restore the mode that was active before standby, if still OFF."""
+        mode, self._standby_resume_mode = self._standby_resume_mode, Mode.OFF
+        if not getattr(self, "app_context", None) or mode == Mode.OFF:
+            timed_print("Standby: ended, nothing to restore")
+            return
+        mode_manager = self.app_context.mode_manager
+        current = mode_manager.get_current_mode()
+        if current != Mode.OFF:
+            # The user picked a mode by hand during standby; keep it.
+            timed_print(f"Standby: ended, keeping {current.name} chosen meanwhile")
+            return
+        if mode == Mode.VIDEO:
+            self._start_video_resume("Standby")
+        elif mode == Mode.READING:
+            timed_print("Standby: ended, restoring reading mode")
+            mode_manager.switch_to_reading()
+
+    def _start_video_resume(self, reason):
+        """Retry switch_to_video until it succeeds (see _try_resume_video_sync)."""
+        self._resume_reason = reason
         self._wake_resume_attempts = 0
         GLib.timeout_add_seconds(self.WAKE_RETRY_FAST_SECS, self._try_resume_video_sync)
 
@@ -130,19 +189,20 @@ class LumuxApp(Adw.Application):
             return False
         if self.app_context.mode_manager.is_video_active():
             return False
+        reason = getattr(self, "_resume_reason", "Wake")
         self._wake_resume_attempts += 1
         if self.app_context.mode_manager.switch_to_video():
-            timed_print("Wake: video sync resumed")
+            timed_print(f"{reason}: video sync resumed")
             return False
         if self._wake_resume_attempts >= self.WAKE_RETRY_MAX_ATTEMPTS:
             timed_print(
-                "Wake: giving up on resuming video sync after "
+                f"{reason}: giving up on resuming video sync after "
                 f"{self._wake_resume_attempts} attempts"
             )
             return False
         if self._wake_resume_attempts == self.WAKE_RETRY_FAST_ATTEMPTS:
             timed_print(
-                "Wake: network still down, retrying every "
+                f"{reason}: network still down, retrying every "
                 f"{self.WAKE_RETRY_SLOW_SECS}s for a few more minutes"
             )
             GLib.timeout_add_seconds(
