@@ -77,6 +77,14 @@
   </branding>
 
   <releases>
+    <release version="0.6.14" date="2026-10-20">
+      <description>
+        <p>Stay in the background:</p>
+        <ul>
+          <li>The window no longer pops up when sync is stopped by standby or suspend; it used to steal focus, e.g. from a game being streamed</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.6.13" date="2026-10-20">
       <description>
         <p>Standby for scripts:</p>
