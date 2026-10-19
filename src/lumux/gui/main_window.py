@@ -782,8 +782,12 @@ class MainWindow(Adw.ApplicationWindow):
                     self._update_status_card("connected")
                     self._update_sync_button_state(False)
                     self.sync_button.set_sensitive(True)
-                    if self._should_minimize_to_tray():
-                        self.present()
+                    # No present() here: the sync loop only reports "stopped"
+                    # after an explicit stop(). User stops (button, tray)
+                    # already bring the window back in _on_stop_clicked; the
+                    # rest are programmatic (standby, suspend), where a window
+                    # popping up steals focus - e.g. from a game being
+                    # streamed, which then streams black.
             elif status_type == "error":
                 self.status_label.set_text("Error")
                 self.status_subtitle.set_text(message)
