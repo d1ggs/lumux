@@ -77,6 +77,15 @@
   </branding>
 
   <releases>
+    <release version="0.6.13" date="2026-10-20">
+      <description>
+        <p>Standby for scripts:</p>
+        <ul>
+          <li>New "standby" action: turns the lights off while something else has the room (e.g. a game streamed to another screen) and restores the previous mode afterwards</li>
+          <li>Repeated requests are ignored, a mode picked by hand during standby is kept, and lights Lumux isn't controlling are left alone</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.6.12" date="2026-10-15">
       <description>
         <p>Capture and pairing fixes (two ported from upstream pull requests):</p>
