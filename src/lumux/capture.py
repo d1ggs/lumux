@@ -17,6 +17,8 @@ gi.require_version("GstVideo", "1.0")
 from gi.repository import GLib, Gst, GstApp, GstVideo
 
 from lumux.black_bar_detector import BlackBarDetector, CropRegion
+from lumux.capture_health import CaptureHealth, previous_frame_delay_s
+from lumux.utils.logging import timed_print
 
 if TYPE_CHECKING:
     from lumux.config.settings_manager import BlackBarSettings
@@ -79,6 +81,23 @@ def _ensure_windowless_gl_checked() -> None:
 _PERSIST_UNTIL_REVOKED = 2
 
 
+def detach_pipeline_clock(pipeline) -> None:
+    """Run the capture pipeline without a clock.
+
+    pipewiresrc is a live source, so GstBaseSrc holds every buffer until the
+    pipeline clock reaches its PTS plus an offset fixed from the first
+    buffer. KWin's PTS is the output's last presentation time (when the
+    previous frame was shown), so that offset can be off by however long the
+    screen was still before capture started - measured 2026-12-04: every
+    frame held ~5 s, lights lagging the screen until a restart. Lumux wants
+    the newest frame as soon as it exists (appsink already runs with
+    sync=false), so no clock at all: buffers flow as soon as KWin queues
+    them, and keep KWin's PTS untouched for the delay check in
+    capture_health.py.
+    """
+    pipeline.use_clock(None)
+
+
 class ScreenCapture:
     # Unmappable buffers within _MAP_FAILURE_WINDOW seconds after which the
     # active pipeline config is considered broken and the next converter is
@@ -137,6 +156,13 @@ class ScreenCapture:
         self._latest_frame: Optional[np.ndarray] = None
         self._latest_frame_data: Optional[bytes] = None
         self._frame_lock = threading.Lock()
+        # Screen -> Lumux delay; logs a summary per minute and warns when
+        # frames arrive stale. See capture_health.py for why it pairs frames.
+        self._health = CaptureHealth()
+        self._prev_arrival_ns: Optional[int] = None
+        self._prev_pts_ns: Optional[int] = None
+        self._drift_baseline_ns: Optional[int] = None
+        self._next_drift_check = 0.0
         self._pipeline_running = False
         self._pipeline_error_logged = False
         self._runtime_failed_configs: Set[str] = set()
@@ -188,6 +214,9 @@ class ScreenCapture:
             self._appsink = None
         self._active_config_key = None
         self._pipeline_running = False
+        self._drift_baseline_ns = None  # next pipeline brings a new clock
+        self._prev_arrival_ns = None
+        self._prev_pts_ns = None
         self._latest_frame = None
         self._latest_frame_data = None
 
@@ -692,7 +721,7 @@ class ScreenCapture:
         has_videoconvert = Gst.ElementFactory.find("videoconvert") is not None
 
         sink_props = "name=sink emit-signals=true drop=true max-buffers=1 sync=false"
-        src = f"pipewiresrc path={node_id} do-timestamp=true"
+        src = f"pipewiresrc name=pwsrc path={node_id} do-timestamp=true"
 
         if target_w and target_h:
             scaled_caps = f"video/x-raw,format=RGB,width={target_w},height={target_h}"
@@ -771,6 +800,7 @@ class ScreenCapture:
                 continue
             try:
                 self._pipeline = Gst.parse_launch(pipeline_str)
+                detach_pipeline_clock(self._pipeline)
                 self._appsink = self._pipeline.get_by_name("sink")
                 self._appsink.connect("new-sample", self._on_new_sample)
 
@@ -948,6 +978,26 @@ class ScreenCapture:
         )
         return rows.copy()
 
+    def _sample_clock_drift(self) -> None:
+        """Feed the health log how far PipeWire's clock has drifted from
+        real time since capture started (what the lag would be if the
+        pipeline still synced to it). Checked every 5 s."""
+        now = time.monotonic()
+        if now < self._next_drift_check or self._pipeline is None:
+            return
+        self._next_drift_check = now + 5.0
+        try:
+            src = self._pipeline.get_by_name("pwsrc")
+            clock = src.provide_clock() if src is not None else None
+            if clock is None:
+                return
+            offset = clock.get_time() - time.monotonic_ns()
+            if self._drift_baseline_ns is None:
+                self._drift_baseline_ns = offset
+            self._health.set_clock_drift((offset - self._drift_baseline_ns) / 1e9)
+        except Exception:
+            pass
+
     def _on_new_sample(self, appsink) -> Gst.FlowReturn:
         try:
             sample = appsink.emit("pull-sample")
@@ -955,6 +1005,17 @@ class ScreenCapture:
                 return Gst.FlowReturn.OK
 
             buffer = sample.get_buffer()
+            self._sample_clock_drift()
+            arrival_ns = time.monotonic_ns()
+            for line in self._health.record(
+                previous_frame_delay_s(
+                    self._prev_arrival_ns, self._prev_pts_ns, buffer.pts
+                ),
+                arrival_ns / 1e9,
+            ):
+                timed_print(line)
+            self._prev_arrival_ns = arrival_ns
+            self._prev_pts_ns = buffer.pts
             caps = sample.get_caps()
 
             struct = caps.get_structure(0)
