@@ -77,6 +77,15 @@
   </branding>
 
   <releases>
+    <release version="0.6.15" date="2026-12-08">
+      <description>
+        <p>Lights keep up with the screen:</p>
+        <ul>
+          <li>Fixed lights lagging the screen by several seconds until Lumux was restarted: screen frames are no longer held back to the capture pipeline's clock</li>
+          <li>The log shows the screen-to-lights delay once a minute and warns when a frame arrives more than a second late</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.6.14" date="2026-10-20">
       <description>
         <p>Stay in the background:</p>
